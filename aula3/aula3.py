@@ -1,141 +1,88 @@
-
 from datetime import datetime
 import PySimpleGUI as sg
 from PIL import Image
 import io
 import os
-from PIL.ExifTags import Base
 from PIL.ExifTags import TAGS, GPSTAGS
 
 image_atual = None
 image_path = None
 
+
 def resize_image(img):
-    img = img.resize((800, 600), Image.Resampling.LANCZOS) 
+    img = img.resize((800, 600), Image.Resampling.LANCZOS)
     return img
 
-def open_image(filename):
-    global image_atual
-    global image_path
+
+def to_decimal(dms, ref):
+    """Converte coordenadas GPS de DMS (graus, minutos, segundos) para decimal."""
+    degrees, minutes, seconds = dms
+    decimal = float(degrees) + (float(minutes) / 60.0) + (float(seconds) / 3600.0)
+    if ref in ["S", "W"]:
+        decimal = -decimal
+    return decimal
+
+
+def get_gps_coordinates(img):
+    """Extrai latitude/longitude de uma imagem PIL, se existirem."""
+    exif = img.getexif()
+
+    # O GPS fica em um IFD separado (tag 0x8825 = GPSInfo)
+    gps_ifd = exif.get_ifd(0x8825)
+    if not gps_ifd:
+        return None
+
+    gps_info = {}
+    for key, value in gps_ifd.items():
+        tag = GPSTAGS.get(key, key)
+        gps_info[tag] = value
+
+    if "GPSLatitude" not in gps_info or "GPSLongitude" not in gps_info:
+        return None
+
+    lat = to_decimal(gps_info["GPSLatitude"], gps_info.get("GPSLatitudeRef", "N"))
+    lon = to_decimal(gps_info["GPSLongitude"], gps_info.get("GPSLongitudeRef", "E"))
+
+    return lat, lon
+
+
+def open_image(filename, window):
+    global image_atual, image_path
     image_path = filename
     image_atual = Image.open(filename)
-    exif_data = image_atual.getexif() 
-  
+
     resized_img = resize_image(image_atual)
-    
+
     img_bytes = io.BytesIO()
     resized_img.save(img_bytes, format='PNG')
     window['-IMAGE-'].update(data=img_bytes.getvalue())
 
-
-def save_image(filename):
-    global image_atual
-    if image_atual:
-        image_atual.save(filename)
-
-def get_date_time(image):
-    exif_data = image.getexif()
-    date_time = exif_data.get(306) 
-    obj_data = datetime.strptime(date_time, "%Y:%m:%d %H:%M:%S")
-    return obj_data.strftime("%d/%m/%Y")
-
-def _get_if_exist(data, key):
-    if key in data:
-        return data[key]
-		
-    return None
-
-def _convert_to_degress(value):
-    """Helper function to convert the GPS coordinates stored in the EXIF to degress in float format"""
-    d0 = value[0][0]
-    d1 = value[0][1]
-    d = float(d0) / float(d1)
-
-    m0 = value[1][0]
-    m1 = value[1][1]
-    m = float(m0) / float(m1)
-
-    s0 = value[2][0]
-    s1 = value[2][1]
-    s = float(s0) / float(s1)
-
-    return d + (m / 60.0) + (s / 3600.0)
+    # Atualiza a localização na tela
+    coords = get_gps_coordinates(image_atual)
+    if coords:
+        lat, lon = coords
+        maps_url = f"https://www.google.com/maps?q={lat},{lon}"
+        window['-GPS-'].update(f"Lat: {lat:.6f}  Lon: {lon:.6f}\n{maps_url}")
+    else:
+        window['-GPS-'].update("Nenhuma informação de GPS encontrada nesta imagem.")
 
 
-def get_lat_lon(exif_data):
-    """Returns the latitude and longitude, if available, from the provided exif_data (obtained through get_exif_data above)"""
-    lat = None
-    lon = None
-
-    if "GPSInfo" in exif_data:		
-        gps_info = exif_data["GPSInfo"]
-
-        gps_latitude = _get_if_exist(gps_info, "GPSLatitude")
-        gps_latitude_ref = _get_if_exist(gps_info, 'GPSLatitudeRef')
-        gps_longitude = _get_if_exist(gps_info, 'GPSLongitude')
-        gps_longitude_ref = _get_if_exist(gps_info, 'GPSLongitudeRef')
-
-        if gps_latitude and gps_latitude_ref and gps_longitude and gps_longitude_ref:
-            lat = _convert_to_degress(gps_latitude)
-            if gps_latitude_ref != "N":                     
-                lat = 0 - lat
-
-            lon = _convert_to_degress(gps_longitude)
-            if gps_longitude_ref != "E":
-                lon = 0 - lon
-    return lat, lon
-
-
-def get_gps_info(exif_data):
-    gps_info = {}
-    if 'GPSInfo' in exif_data:
-        for key in exif_data['GPSInfo'].keys():
-            decode = GPSTAGS.get(key, key)
-            gps_info[decode] = exif_data['GPSInfo'][key]
-    return gps_info
-    
-
-def info_image():
-    global image_atual
-    global image_path
-    if image_atual:
-        largura, altura = image_atual.size
-        formato = image_atual.format
-        tamanho_bytes = os.path.getsize(image_path)
-        tamanho_mb = tamanho_bytes / (1024 * 1024)
-        localizacao = get_gps_info(image_atual.getexif())
-        date_time = get_date_time(image_atual)
-        lat, lon = get_lat_lon(localizacao)
-        sg.popup(f"Tamanho: {largura} x {altura}\nFormato: {formato}\nTamanho em MB: {tamanho_mb:.2f}\nLocalização: {lat}, {lon}\nData e Hora: {date_time}")
-
+# ---------- Layout da janela ----------
 layout = [
-    [sg.Menu([
-            ['Arquivo', ['Abrir', 'Salvar', 'Fechar']],
-            ['Sobre a image', ['Informacoes']], 
-            ['Sobre', ['Desenvolvedor']]
-        ])],
-    [sg.Image(key='-IMAGE-', size=(800, 600))],
+    [sg.Text("Selecione uma imagem:"), sg.Input(key='-FILE-', enable_events=True),
+     sg.FileBrowse(file_types=(("Imagens", "*.jpg *.jpeg *.png *.tiff"),))],
+    [sg.Image(key='-IMAGE-')],
+    [sg.Multiline(key='-GPS-', size=(60, 3), disabled=True)]
 ]
 
-window = sg.Window('Aplicativo de image', layout, finalize=True)
+window = sg.Window('Visualizador de Imagem com GPS', layout, finalize=True)
 
+# ---------- Loop de eventos ----------
 while True:
     event, values = window.read()
-
-    if event in (sg.WINDOW_CLOSED, 'Fechar'):
+    if event == sg.WIN_CLOSED:
         break
-    elif event == 'Abrir':
-        arquivo = sg.popup_get_file('Selecionar image', file_types=(("Imagens", "*.png;*.jpg;*.jpeg;*.gif"),))
-        if arquivo:
-            open_image(arquivo)
-    elif event == 'Salvar':
-        if image_atual:
-            arquivo = sg.popup_get_file('Salvar image como', save_as=True, file_types=(("Imagens", "*.png;*.jpg;*.jpeg;*.gif"),))
-            if arquivo:
-                save_image(arquivo)
-    elif event == 'Informacoes':
-        info_image()
-    elif event == 'Desenvolvedor':
-        sg.popup('Desenvolvido pelo BCC - 6 semestre.\n\n Leonardo Lima.')
+    if event == '-FILE-' and values['-FILE-']:
+        open_image(values['-FILE-'], window)
 
 window.close()
